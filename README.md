@@ -1,36 +1,27 @@
 # EV_PNC_simulator
 
-Contract-driven roaming hub mocks (Hubject OICP 2.3 / OPCP 1.0, GIREVE OCPI 2.2.1 / PNCP 1.2.0), OCPI 2.2.1 CPO simulator, ISO 15118 EV/SECC Plug&Charge handshake simulator, and multi-stop İstanbul–Ankara corridor trip replay with failure injection.
+Contract-driven EV Plug&Charge and e-mobility roaming simulator in **Go 1.27** (standard library + `gopkg.in/yaml.v3`).
+Aligned with **TOGAF ADM** (ADR-0021 Zero-Python enterprise stack standardization) — zero Python runtime dependencies.
 
-**Runtime:** Python >= 3.11 (Starlette, Uvicorn, JSON Schema, PyYAML, HTTPX), managed with `uv`.
+## Simulated Components
 
-## Simulator Modules
-
-| Package | Purpose | Card / Spec |
-|---|---|---|
-| `ev_pnc_simulator.hubject` | Hubject OICP 2.3 & OPCP 1.0 mock server, webhooks, AUP enforcement, failure injection | `H-03`, `T-HUBJECT-33` |
-| `ev_pnc_simulator.gireve` | GIREVE OCPI 2.2.1 IOP & PNCP 1.2.0 webhook mock server and eMSP driver | `H-04` |
-| `ev_pnc_simulator.cpo` | OCPI 2.2.1 CPO simulator (credentials, locations, tariffs, token authorize, `START_SESSION`/`STOP_SESSION`, sessions, CDRs, `/_mock/rules`) | `P1-04`, `P1-05` |
-| `ev_pnc_simulator.iso15118` | ISO 15118-2/20 EV ↔ SECC Plug&Charge handshake with certificate chain/CRL verification and `app_start`/`guest_start` fallback | `CP-PNC-001`, `CP-PNC-002` |
-| `ev_pnc_simulator.replay` | Multi-stop İstanbul–Ankara O-4 corridor trip replay exercising PnC, CPO sessions, and fault injection (`evse_out_of_order`, `pnc_pool_unreachable`, `pnc_cert_revoked`, `cpo_command_rejected`) | `X-07` |
+- **Hubject OICP 2.3 + OPCP 1.0 Mock (`--hubject`)**: 14 OICP operations (served + driven), 22 OPCP operations, status codes parsed from pinned OpenAPI, AUP rate limiting, signed OPCP webhooks.
+- **GIREVE OCPI 2.2.1 IOP + PNCP Mock (`--gireve`)**: Base64 token auth, registration handshake, paging (`Link` / `X-Total-Count`), `START_SESSION` / `STOP_SESSION` async callbacks, `payload-signature` PNCP HMAC verification.
+- **OCPI 2.2.1 CPO Simulator (`--cpo`)**: Credentials handshake, locations, token authorization, session/CDR lifecycle, `/_mock/rules` fault injection.
+- **ISO 15118-2 / 15118-20 Handshake & Corridor Trip Replay (`internal/iso15118`, `internal/replay`)**: Contract certificate / CRL pool validation, fallback classification, multi-stop Istanbul–Ankara replay.
 
 ## Quickstart
 
 ```bash
-# Point at a local EV_PNC_hub-contracts checkout (or run `make contracts`)
-EV_PNC_CONTRACTS_DIR=../EV_PNC_hub-contracts uv run --extra test pytest -q
-
-# Run individual simulators
-uv run python -m ev_pnc_simulator.hubject --host 127.0.0.1 --port 8080
-uv run python -m ev_pnc_simulator.gireve --host 127.0.0.1 --port 8081 --public-url http://localhost:8081
-uv run python -m ev_pnc_simulator.cpo --host 127.0.0.1 --port 8082
+make contracts
+make lint
+make test
 ```
 
-## Container Image
+Run a simulator server locally:
 
-The `Dockerfile` uses pinned `python:3.13-slim` and runs as non-root `USER sim` (`uid 10001`).
-
-## Governance & CI
-
-- Apache-2.0 licensed (`LICENSE`); contract sources are pinned in `contracts.lock` (never vendored).
-- CI enforces `ruff`, `pytest`, container build & smoke tests, `gitleaks`, `audit.py`, and AI PR review (`review / verdict`).
+```bash
+make serve-hubject   # http://127.0.0.1:8080
+make serve-gireve    # http://127.0.0.1:8081
+make serve-cpo       # http://127.0.0.1:8082
+```

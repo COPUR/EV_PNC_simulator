@@ -1,34 +1,39 @@
-# Fetch the pinned hub contracts, run the tests, build the container.
-CONTRACTS_REPO := $(shell sed -n 's/^repo=//p' contracts.lock)
-CONTRACTS_COMMIT := $(shell sed -n 's/^commit=//p' contracts.lock)
+SHELL := /bin/bash
+.PHONY: contracts lint test build serve-hubject serve-gireve serve-cpo clean
 
-.PHONY: contracts test lint image smoke
+CONTRACTS_URL ?= https://github.com/COPUR/EV_PNC_hub-contracts.git
+CONTRACTS_DIR := .contracts
 
 contracts:
-	rm -rf .contracts && git init -q .contracts
-	git -C .contracts fetch -q --depth 1 $(CONTRACTS_REPO) $(CONTRACTS_COMMIT)
-	git -C .contracts checkout -q FETCH_HEAD
-
-test:
-	uv run --extra test pytest -q
+	@set -euo pipefail; \
+	sha=$$(awk -F= '/^commit=/{print $$2}' contracts.lock); \
+	if [ -d "$(CONTRACTS_DIR)/.git" ]; then \
+		git -C $(CONTRACTS_DIR) fetch --depth 1 origin "$$sha" >/dev/null 2>&1 || true; \
+		git -C $(CONTRACTS_DIR) checkout -q "$$sha"; \
+	else \
+		git clone --no-checkout --filter=blob:none "$(CONTRACTS_URL)" "$(CONTRACTS_DIR)"; \
+		git -C $(CONTRACTS_DIR) fetch --depth 1 origin "$$sha"; \
+		git -C $(CONTRACTS_DIR) checkout -q "$$sha"; \
+	fi
 
 lint:
-	uvx ruff@0.16.9 check src tests
-	uvx ruff@0.16.9 format --check src tests
+	gofmt -l cmd internal
+	go vet ./...
 
-image: contracts
-	docker build -t ev-pnc-simulator:dev .
+test: contracts
+	go test -race -v ./...
 
-# Start the container and check the admin API and one served operation answer.
-smoke:
-	docker run -d --rm --name evpnc-sim-smoke -p 18080:8080 ev-pnc-simulator:dev
-	for i in $$(seq 1 30); do curl -fs localhost:18080/_mock/health >/dev/null && break; sleep 1; done
-	curl -fs localhost:18080/_mock/health | grep -q '"mock":"hubject"' || (docker logs evpnc-sim-smoke; docker stop evpnc-sim-smoke; exit 1)
-	curl -fs -XPOST localhost:18080/evsepull/v21/providers/TRTST/status-records -H 'content-type: application/json' -d '{"ProviderID":"TRTST"}' | grep -q EvseStatuses
-	docker stop evpnc-sim-smoke
-	docker run -d --rm --name evpnc-gir-smoke -p 18081:8081 ev-pnc-simulator:dev \
-		python -m ev_pnc_simulator.gireve --host 0.0.0.0 --port 8081 --public-url http://localhost:18081
-	for i in $$(seq 1 30); do curl -fs localhost:18081/_mock/health >/dev/null && break; sleep 1; done
-	curl -fs localhost:18081/_mock/health | grep -q '"mock":"gireve"' || (docker logs evpnc-gir-smoke; docker stop evpnc-gir-smoke; exit 1)
-	curl -s localhost:18081/ocpi/versions | grep -q '"status_code":2000' || (docker logs evpnc-gir-smoke; docker stop evpnc-gir-smoke; exit 1)
-	docker stop evpnc-gir-smoke
+build:
+	go build -o ev-pnc-simulator ./cmd/ev-pnc-simulator
+
+serve-hubject: contracts
+	go run ./cmd/ev-pnc-simulator --hubject --host 127.0.0.1 --port 8080
+
+serve-gireve: contracts
+	go run ./cmd/ev-pnc-simulator --gireve --host 127.0.0.1 --port 8081 --base-url http://127.0.0.1:8081
+
+serve-cpo:
+	go run ./cmd/ev-pnc-simulator --cpo --host 127.0.0.1 --port 8082
+
+clean:
+	rm -rf ev-pnc-simulator

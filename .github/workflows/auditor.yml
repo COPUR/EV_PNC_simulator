@@ -1,15 +1,11 @@
 name: auditor
 
-# Calls the shared CI auditor in COPUR/EV_PNC_infra-modules: gitleaks secret scan (project rules
-# + this repo's .gitleaks.toml) and repository / workflow hygiene checks, then the ci-approver gate,
-# which merges the pull request when every check is green and nothing needs a human.
-# See auditor/README.md there.
 on:
   push:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   schedule:
-    - cron: "17 3 * * 1" # weekly full-history rescan
+    - cron: "17 3 * * 1"
   workflow_dispatch:
 
 permissions:
@@ -17,20 +13,21 @@ permissions:
 
 jobs:
   audit:
-    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-auditor.yml@100b612f3552db6f029b35d31c4b50bc83cf3742 # EV_PNC_infra-modules
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-auditor.yml@f00e29f8dac1ac64220e071509e8bd3d220c6e66 # EV_PNC_infra-modules
     with:
       public: true
-      auditor-ref: 100b612f3552db6f029b35d31c4b50bc83cf3742 # same commit as above; selects the scripts the workflow runs
+      forbid-python: true
+      auditor-ref: f00e29f8dac1ac64220e071509e8bd3d220c6e66
 
   approve:
     needs: audit
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     permissions:
-      contents: write # merge
-      pull-requests: write # merge
-      statuses: write # publish the ci-approver verdict
+      contents: write
+      pull-requests: write
+      statuses: write
       checks: read
-    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-approver.yml@100b612f3552db6f029b35d31c4b50bc83cf3742 # EV_PNC_infra-modules
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-approver.yml@f00e29f8dac1ac64220e071509e8bd3d220c6e66 # EV_PNC_infra-modules
     with:
-      approver-ref: 100b612f3552db6f029b35d31c4b50bc83cf3742 # same commit as above; selects the script the workflow runs
-      required-checks: "review / verdict" # the CI review agent (reviewer/templates/review-caller.yml) must approve first
+      approver-ref: f00e29f8dac1ac64220e071509e8bd3d220c6e66
+      required-checks: "review / verdict"
