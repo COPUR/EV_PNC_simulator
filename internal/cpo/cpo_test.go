@@ -142,4 +142,19 @@ func TestCPOFailureInjectionRules(t *testing.T) {
 	if rec := doJSON(t, h, http.MethodGet, "/ocpi/2.2.1/tariffs", authHeader, nil); rec.Code != 503 {
 		t.Fatalf("expected 503 injected tariffs, got %d", rec.Code)
 	}
+
+	st := New(nil, "http://cpo")
+	loc, ev := st.FindEvse("LOC-BOLU-01", "TR*ZES*E30001")
+	if loc == nil || ev == nil || ev["status"] != "AVAILABLE" {
+		t.Fatalf("expected seeded EVSE, got loc=%+v ev=%+v", loc, ev)
+	}
+	if missingLoc, missingEv := st.FindEvse("DOES_NOT_EXIST", ""); missingLoc != nil || missingEv != nil {
+		t.Fatal("expected nil for missing location")
+	}
+	if auth := st.AuthorizeToken("TOK-ALLOWED", "LOC-BOLU-01"); auth["allowed"] != "ALLOWED" {
+		t.Fatalf("expected ALLOWED for valid location, got %v", auth)
+	}
+	if auth := st.AuthorizeToken("TOK-ALLOWED", "UNKNOWN_LOC"); auth["allowed"] != "NOT_ALLOWED" {
+		t.Fatalf("expected NOT_ALLOWED for unknown location, got %v", auth)
+	}
 }

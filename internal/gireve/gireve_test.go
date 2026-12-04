@@ -259,4 +259,87 @@ func TestGireveCommandsAndPNCP(t *testing.T) {
 	if !VerifyPNCP("secret-1", []byte(`{"event":"ok"}`), sig) || VerifyPNCP("other", []byte(`{"event":"ok"}`), sig) {
 		t.Fatalf("PNCP verification failed")
 	}
+
+	// Missing routing headers returns OCPI 2001, plus bad JSON, ocpi_status injection, health, modules, and unregister
+	noHdr := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/locations", map[string]string{"Authorization": b64Token(hub.Reg.IopToken)}, nil))
+	if int(noHdr["status_code"].(float64)) != 2001 {
+		t.Fatalf("expected OCPI status_code 2001 when routing headers missing, got %v", noHdr)
+	}
+	badJSON := callGireve(t, h, http.MethodPost, "/ocpi/2.2.1/commands/START_SESSION", emspHeaders(hub), nil)
+	if badJSON.Code != http.StatusOK {
+		// empty body; test malformed JSON
+		_ = badJSON
+	}
+	reqBad, _ := http.NewRequest(http.MethodPost, "/ocpi/2.2.1/commands/START_SESSION", strings.NewReader("{bad"))
+	for k, v := range emspHeaders(hub) {
+		reqBad.Header.Set(k, v)
+	}
+	recBad := httptest.NewRecorder()
+	h.ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for malformed JSON, got %d", recBad.Code)
+	}
+	if r := callGireve(t, h, http.MethodPost, "/_mock/rules", nil, map[string]any{
+		"operation": "tariffs-get",
+		"do":        map[string]any{"ocpi_status": 2003, "message": "injected"},
+		"times":     1,
+	}); r.Code != http.StatusCreated {
+		t.Fatalf("create ocpi_status rule code=%d", r.Code)
+	}
+	injTariff := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/tariffs", emspHeaders(hub), nil))
+	if int(injTariff["status_code"].(float64)) != 2003 {
+		t.Fatalf("expected injected status_code 2003, got %v", injTariff)
+	}
+	for _, ep := range []string{"/_mock/health", "/_mock/commands", "/_mock/tokens", "/_mock/sessions", "/ocpi/2.2.1", "/ocpi/2.2.1/credentials", "/ocpi/2.2.1/tariffs"} {
+		hdrs := emspHeaders(hub)
+		if strings.HasPrefix(ep, "/_mock") {
+			hdrs = nil
+		}
+		if rec := callGireve(t, h, http.MethodGet, ep, hdrs, nil); rec.Code != http.StatusOK {
+			t.Fatalf("GET %s expected 200, got %d body=%s", ep, rec.Code, rec.Body.String())
+		}
+	}
+	for _, ep := range []string{"/ocpi/2.2.1/sessions", "/ocpi/2.2.1/cdrs", "/ocpi/2.2.1/tokens/TR/TST/04AABBCCDDEEFF"} {
+		if rec := callGireve(t, h, http.MethodGet, ep, emspHeaders(hub), nil); rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("GET %s expected 405, got %d", ep, rec.Code)
+		}
+	}
+	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete} {
+		if rec := callGireve(t, h, method, "/ocpi/2.2.1/credentials", emspHeaders(hub), map[string]any{}); rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s credentials expected 405, got %d", method, rec.Code)
+		}
+	}
+	if rec := callGireve(t, h, http.MethodPost, "/_mock/commands/missing/deliver", nil, map[string]any{}); rec.Code != http.StatusNotFound {
+		t.Fatalf("missing command deliver expected 404, got %d", rec.Code)
+	}
+	var pncpEvType string
+	for k := range hub.PncpEvents {
+		pncpEvType = k
+		break
+	}
+	if pncpEvType != "" {
+		if rec := callGireve(t, h, http.MethodPost, "/_mock/pncp/emit", nil, map[string]any{
+			"target": f.srv.URL + "/pncp", "secret": "s1", "event_type": pncpEvType, "corrupt_signature": true,
+		}); rec.Code != http.StatusOK {
+			t.Fatalf("pncp emit expected 200, got %d body=%s", rec.Code, rec.Body.String())
+		}
+	}
+	if rec := callGireve(t, h, http.MethodPost, "/_mock/pncp/emit", nil, map[string]any{
+		"target": f.srv.URL + "/pncp", "secret": "s1", "event_type": "UnknownEvent",
+	}); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("unknown pncp event expected 422, got %d", rec.Code)
+	}
+	if rec := callGireve(t, h, http.MethodPost, "/_mock/pncp/emit", nil, map[string]any{}); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid pncp emit expected 422, got %d", rec.Code)
+	}
+	if sessDrive := decodeGireve(t, callGireve(t, h, http.MethodPost, "/_mock/drive/session-put", nil, map[string]any{})); sessDrive["ok"] != true {
+		t.Fatalf("driven session-put failed: %v", sessDrive)
+	}
+	if tarDrive := decodeGireve(t, callGireve(t, h, http.MethodPost, "/_mock/drive/tariff-put", nil, map[string]any{})); tarDrive["ok"] != true {
+		t.Fatalf("driven tariff-put failed: %v", tarDrive)
+	}
+	unreg := callGireve(t, h, http.MethodPost, "/_mock/drive/unregister", nil, nil)
+	if unreg.Code != http.StatusOK {
+		t.Fatalf("unregister failed: code=%d body=%s", unreg.Code, unreg.Body.String())
+	}
 }

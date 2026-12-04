@@ -107,4 +107,7 @@ func TestISO15118PoolUnreachableMissingCertAndEvseSoftware(t *testing.T) {
 	if swFault.FailureClass != "evse_software" {
 		t.Fatalf("expected evse_software, got %+v", swFault)
 	}
+	if pool := DefaultPool("HUBJECT_CCP"); pool.Name != "HUBJECT_CCP" || !pool.Reachable {
+		t.Fatalf("unexpected DefaultPool: %+v", pool)
+	}
 }

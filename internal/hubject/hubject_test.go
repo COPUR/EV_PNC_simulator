@@ -279,4 +279,47 @@ func TestHubjectDrivenOperations(t *testing.T) {
 			t.Fatalf("driven %s failed: %v", key, out)
 		}
 	}
+
+	// Webhook listing, get, update, delete, and 404/400 validation
+	auth := map[string]string{"Authorization": "Bearer test"}
+	created := decodeObj(t, doReq(t, h, http.MethodPost, "/v1/webhook/endpoints", auth, map[string]any{
+		"url":           "https://example.invalid/hook",
+		"enabledEvents": []string{"root.cert.added"},
+	}))
+	epID := created["id"].(string)
+
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints", auth, nil); rec.Code != 200 {
+		t.Fatalf("list endpoints status=%d", rec.Code)
+	}
+	gotEp := decodeObj(t, doReq(t, h, http.MethodGet, "/v1/webhook/endpoints/"+epID, auth, nil))
+	if gotEp["secret"] == created["secret"] {
+		t.Fatal("expected secret to be redacted on GET")
+	}
+	if rec := doReq(t, h, http.MethodPut, "/v1/webhook/endpoints/"+epID, auth, map[string]any{"status": "disabled"}); rec.Code != 200 {
+		t.Fatalf("update endpoint status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodDelete, "/v1/webhook/endpoints/"+epID, auth, nil); rec.Code != 200 {
+		t.Fatalf("delete endpoint status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints/missing", auth, nil); rec.Code != 404 {
+		t.Fatalf("expected 404 for missing endpoint, got %d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodPost, "/v1/webhook/endpoints", auth, map[string]any{"url": ""}); rec.Code != 400 {
+		t.Fatalf("expected 400 for invalid webhook create, got %d", rec.Code)
+	}
+
+	// AUP rate-limit enforcement
+	hAup, stAup := newTestHubject(t, Options{EnforceAUP: true})
+	stAup.Limits["AuthorizeRemoteStart"] = 1
+	authBody := map[string]any{
+		"ProviderID":     "TRTST",
+		"EvseID":         "TR*ZES*E10001",
+		"Identification": map[string]any{"RemoteIdentification": map[string]any{"EvcoID": "TR-TST-C00000001-1"}},
+	}
+	if r1 := doReq(t, hAup, http.MethodPost, oicpStartPath, nil, authBody); r1.Code != 200 {
+		t.Fatalf("first AUP call expected 200, got %d body=%s", r1.Code, r1.Body.String())
+	}
+	if r2 := doReq(t, hAup, http.MethodPost, oicpStartPath, nil, authBody); r2.Code != 429 {
+		t.Fatalf("second AUP call expected 429, got %d body=%s", r2.Code, r2.Body.String())
+	}
 }

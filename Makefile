@@ -17,7 +17,9 @@ contracts:
 	fi
 
 lint:
-	gofmt -l cmd internal
+	@paths="internal"; [ -d cmd ] && paths="cmd internal"; \
+	out=$$(gofmt -l $$paths); \
+	if [ -n "$$out" ]; then echo "$$out"; exit 1; fi
 	go vet ./...
 
 test: contracts
