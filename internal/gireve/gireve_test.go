@@ -254,9 +254,86 @@ func TestGireveCommandsAndPNCP(t *testing.T) {
 		t.Fatalf("expected START_SESSION ACCEPTED, got %v", cmd)
 	}
 
+	// Manually deliver command callback via /_mock/commands/{uid}/deliver & STOP_SESSION
+	cmdsRec := callGireve(t, h, http.MethodGet, "/_mock/commands", nil, nil)
+	var cmds []map[string]any
+	_ = json.Unmarshal(cmdsRec.Body.Bytes(), &cmds)
+	if len(cmds) > 0 {
+		uid, _ := cmds[0]["uid"].(string)
+		deliv := callGireve(t, h, http.MethodPost, "/_mock/commands/"+uid+"/deliver", nil, map[string]any{"result": "ACCEPTED"})
+		if deliv.Code != http.StatusOK {
+			t.Fatalf("deliver command status=%d", deliv.Code)
+		}
+	}
+	stopCmd := decodeGireve(t, callGireve(t, h, http.MethodPost, "/ocpi/2.2.1/commands/STOP_SESSION", emspHeaders(hub), map[string]any{
+		"response_url": f.srv.URL + "/ocpi/command-result/2",
+		"session_id":   "SESS-1",
+	}))
+	if stopCmd["data"].(map[string]any)["result"] != "UNKNOWN_SESSION" {
+		t.Fatalf("expected STOP_SESSION UNKNOWN_SESSION, got %v", stopCmd)
+	}
+
 	// PNCP signing & verify
 	sig := SignPNCP("secret-1", []byte(`{"event":"ok"}`))
 	if !VerifyPNCP("secret-1", []byte(`{"event":"ok"}`), sig) || VerifyPNCP("other", []byte(`{"event":"ok"}`), sig) {
 		t.Fatalf("PNCP verification failed")
+	}
+}
+
+func TestGireveAdminDiscoverySessionsCDRsAndUnregister(t *testing.T) {
+	f := newFakeEmsp("ALLOWED", true)
+	defer f.srv.Close()
+	h, hub := registerTestHub(t, f)
+
+	// Health / admin endpoints
+	if rec := callGireve(t, h, http.MethodGet, "/_mock/health", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("health status=%d", rec.Code)
+	}
+	if rec := callGireve(t, h, http.MethodGet, "/_mock/commands", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("commands status=%d", rec.Code)
+	}
+	if rec := callGireve(t, h, http.MethodGet, "/_mock/tokens", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("tokens status=%d", rec.Code)
+	}
+	if rec := callGireve(t, h, http.MethodGet, "/_mock/sessions", nil, nil); rec.Code != http.StatusOK {
+		t.Fatalf("sessions status=%d", rec.Code)
+	}
+
+	// Discovery: versions and version details
+	hdrs := emspHeaders(hub)
+	vers := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/versions", hdrs, nil))
+	if int(vers["status_code"].(float64)) != 1000 {
+		t.Fatalf("versions failed: %v", vers)
+	}
+	vdet := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1", hdrs, nil))
+	if int(vdet["status_code"].(float64)) != 1000 {
+		t.Fatalf("version details failed: %v", vdet)
+	}
+
+	// Locations & Tariffs (supported by IOP) + Sessions & CDRs (profile 2000)
+	locs := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/locations", hdrs, nil))
+	if int(locs["status_code"].(float64)) != 1000 {
+		t.Fatalf("locations failed: %v", locs)
+	}
+	tariffs := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/tariffs", hdrs, nil))
+	if int(tariffs["status_code"].(float64)) != 1000 {
+		t.Fatalf("tariffs failed: %v", tariffs)
+	}
+	sess := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/sessions", hdrs, nil))
+	if int(sess["status_code"].(float64)) != 2000 {
+		t.Fatalf("expected 2000 for IOP sessions, got %v", sess)
+	}
+	cdrs := decodeGireve(t, callGireve(t, h, http.MethodGet, "/ocpi/2.2.1/cdrs", hdrs, nil))
+	if int(cdrs["status_code"].(float64)) != 2000 {
+		t.Fatalf("expected 2000 for IOP cdrs, got %v", cdrs)
+	}
+
+	// Unregister via driveUnregister, then DELETE /ocpi/2.2.1/credentials when unregistered
+	unreg := decodeGireve(t, callGireve(t, h, http.MethodPost, "/_mock/drive/unregister", nil, map[string]any{}))
+	if unreg["registered"] != false {
+		t.Fatalf("expected unregistered=false, got %v", unreg)
+	}
+	if rec := callGireve(t, h, http.MethodDelete, "/ocpi/2.2.1/credentials", hdrs, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after unregister, got %d", rec.Code)
 	}
 }

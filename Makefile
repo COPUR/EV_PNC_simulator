@@ -17,7 +17,16 @@ contracts:
 	fi
 
 lint:
-	gofmt -l cmd internal
+	@set -euo pipefail; \
+	dirs=$$(for d in cmd internal; do [ -d "$$d" ] && echo "$$d"; done); \
+	if [ -n "$$dirs" ]; then \
+		unformatted=$$(gofmt -l $$dirs); \
+		if [ -n "$$unformatted" ]; then \
+			echo "Unformatted Go files:"; \
+			echo "$$unformatted"; \
+			exit 1; \
+		fi; \
+	fi
 	go vet ./...
 
 test: contracts
