@@ -280,3 +280,51 @@ func TestHubjectDrivenOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestHubjectWebhookCRUDAndAUP(t *testing.T) {
+	h, _ := newTestHubject(t, Options{RequireAuth: true, EnforceAUP: true})
+	auth := map[string]string{"Authorization": "Bearer test-token"}
+
+	// Missing auth returns 401
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints", nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without bearer token, got %d", rec.Code)
+	}
+
+	// Create, list, get, update, delete webhook endpoint
+	created := decodeObj(t, doReq(t, h, http.MethodPost, "/v1/webhook/endpoints", auth, map[string]any{
+		"url":           "https://example.invalid/hook",
+		"enabledEvents": []string{"root.cert.added"},
+	}))
+	epID := created["id"].(string)
+
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints", auth, nil); rec.Code != http.StatusOK {
+		t.Fatalf("list endpoints status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints/"+epID, auth, nil); rec.Code != http.StatusOK {
+		t.Fatalf("get endpoint status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodPut, "/v1/webhook/endpoints/"+epID, auth, map[string]any{"description": "updated"}); rec.Code != http.StatusOK {
+		t.Fatalf("update endpoint status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodDelete, "/v1/webhook/endpoints/"+epID, auth, nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete endpoint status=%d", rec.Code)
+	}
+	if rec := doReq(t, h, http.MethodGet, "/v1/webhook/endpoints/missing", auth, nil); rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for missing endpoint, got %d", rec.Code)
+	}
+
+	// EnforceAUP triggers 429 after limit exceeded
+	hAUP, stAUP := newTestHubject(t, Options{EnforceAUP: true})
+	stAUP.Limits["AuthorizeRemoteStart"] = 1
+	body := map[string]any{
+		"ProviderID":     "TRTST",
+		"EvseID":         "TR*ZES*E10001",
+		"Identification": map[string]any{"RemoteIdentification": map[string]any{"EvcoID": "TR-TST-C00000001-1"}},
+	}
+	if rec := doReq(t, hAUP, http.MethodPost, oicpStartPath, nil, body); rec.Code != http.StatusOK {
+		t.Fatalf("first AUP call status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec := doReq(t, hAUP, http.MethodPost, oicpStartPath, nil, body); rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on AUP limit exceeded, got %d", rec.Code)
+	}
+}

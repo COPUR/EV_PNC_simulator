@@ -143,3 +143,42 @@ func TestCPOFailureInjectionRules(t *testing.T) {
 		t.Fatalf("expected 503 injected tariffs, got %d", rec.Code)
 	}
 }
+
+func TestCPOFindEvseAuthorizeAndAuthErrors(t *testing.T) {
+	h, sim, _ := NewHandler("http://cpo")
+	authHeader := registerCPO(t, h)
+
+	if rec := doJSON(t, h, http.MethodGet, "/_mock/health", "", nil); rec.Code != http.StatusOK {
+		t.Fatalf("health status=%d", rec.Code)
+	}
+	if rec := doJSON(t, h, http.MethodGet, "/ocpi/2.2.1/locations", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without token, got %d", rec.Code)
+	}
+	if rec := doJSON(t, h, http.MethodGet, "/ocpi/2.2.1", authHeader, nil); rec.Code != http.StatusOK {
+		t.Fatalf("version details status=%d", rec.Code)
+	}
+	if loc, evse := sim.FindEvse("LOC-BOLU-01", "TR*ZES*E30001"); loc == nil || evse == nil {
+		t.Fatalf("expected FindEvse hit")
+	}
+	if loc, evse := sim.FindEvse("LOC-MISSING", ""); loc != nil || evse != nil {
+		t.Fatalf("expected FindEvse miss")
+	}
+	if res := sim.AuthorizeToken("T1", "LOC-MISSING"); res["allowed"] != "NOT_ALLOWED" {
+		t.Fatalf("expected NOT_ALLOWED for unknown location, got %v", res)
+	}
+	sim.mu.Lock()
+	sim.Tokens["BLK1"] = map[string]any{"valid": false}
+	sim.mu.Unlock()
+	if res := sim.AuthorizeToken("BLK1", "LOC-BOLU-01"); res["allowed"] != "BLOCKED" {
+		t.Fatalf("expected BLOCKED for invalid token, got %v", res)
+	}
+	if rec := doJSON(t, h, http.MethodPost, "/ocpi/2.2.1/tokens/TR/TST/BLK1/authorize", authHeader, map[string]any{"location_id": "LOC-BOLU-01"}); rec.Code != http.StatusOK {
+		t.Fatalf("token authorize status=%d", rec.Code)
+	}
+	if rec := doJSON(t, h, http.MethodGet, "/ocpi/2.2.1/credentials", authHeader, nil); rec.Code != http.StatusOK {
+		t.Fatalf("credentials GET status=%d", rec.Code)
+	}
+	if rec := doJSON(t, h, http.MethodDelete, "/ocpi/2.2.1/credentials", authHeader, nil); rec.Code != http.StatusOK {
+		t.Fatalf("credentials DELETE status=%d", rec.Code)
+	}
+}

@@ -45,3 +45,31 @@ func TestRuleSetValidationRejectsBadInput(t *testing.T) {
 		t.Fatalf("expected error for unknown action key")
 	}
 }
+
+func TestRuleSetRemoveAndDig(t *testing.T) {
+	var rs RuleSet
+	r, err := rs.Add(map[string]any{
+		"operation": "*",
+		"when":      map[string]any{"nested.items.0": float64(42)},
+		"do":        map[string]any{"http_status": 503},
+	}, nil)
+	if err != nil {
+		t.Fatalf("Add failed: %v", err)
+	}
+	body := map[string]any{"nested": map[string]any{"items": []any{int64(42), "x"}}}
+	if got := rs.Take(map[string]bool{"any": true}, body, nil); got == nil || got.ID != r.ID {
+		t.Fatalf("expected nested float64/int64 match, got %+v", got)
+	}
+	if !rs.Remove(r.ID) || rs.Remove("missing") {
+		t.Fatalf("unexpected Remove result")
+	}
+	if _, ok := Dig(body, "nested.items.bad"); ok {
+		t.Fatalf("expected Dig failure on non-numeric slice index")
+	}
+	if _, ok := Dig(body, "nested.missing"); ok {
+		t.Fatalf("expected Dig failure on missing key")
+	}
+	if _, ok := Dig("scalar", "a"); ok {
+		t.Fatalf("expected Dig failure on scalar")
+	}
+}
