@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   review:
-    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-reviewer.yml@f00e29f8dac1ac64220e071509e8bd3d220c6e66 # EV_PNC_infra-modules
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-reviewer.yml@d7c0ab4a05113b677272d2b854c0a1b7114bb227 # EV_PNC_infra-modules
     with:
-      reviewer-ref: f00e29f8dac1ac64220e071509e8bd3d220c6e66
+      reviewer-ref: d7c0ab4a05113b677272d2b854c0a1b7114bb227
       req-id-pattern: ""
     secrets:
-      anthropic-api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+      gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
