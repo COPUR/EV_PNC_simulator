@@ -13,11 +13,11 @@ permissions:
 
 jobs:
   audit:
-    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-auditor.yml@f00e29f8dac1ac64220e071509e8bd3d220c6e66 # EV_PNC_infra-modules
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-auditor.yml@d7c0ab4a05113b677272d2b854c0a1b7114bb227 # EV_PNC_infra-modules
     with:
       public: true
       forbid-python: true
-      auditor-ref: f00e29f8dac1ac64220e071509e8bd3d220c6e66
+      auditor-ref: d7c0ab4a05113b677272d2b854c0a1b7114bb227
 
   approve:
     needs: audit
@@ -27,7 +27,7 @@ jobs:
       pull-requests: write
       statuses: write
       checks: read
-    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-approver.yml@f00e29f8dac1ac64220e071509e8bd3d220c6e66 # EV_PNC_infra-modules
+    uses: COPUR/EV_PNC_infra-modules/.github/workflows/ci-approver.yml@d7c0ab4a05113b677272d2b854c0a1b7114bb227 # EV_PNC_infra-modules
     with:
-      approver-ref: f00e29f8dac1ac64220e071509e8bd3d220c6e66
+      approver-ref: d7c0ab4a05113b677272d2b854c0a1b7114bb227
       required-checks: "review / verdict"
