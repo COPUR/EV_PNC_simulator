@@ -40,9 +40,14 @@ const (
 )
 
 var (
-	reHexUID = regexp.MustCompile(`^[0-9A-F]+$`)
-	reEMAID  = regexp.MustCompile(`^[A-Z]{2}[*-]?[A-Z0-9]{3}[*-]?C[A-Z0-9]{8}[*-]?[0-9A-Z]$`)
-	allCmds  = map[string]bool{"START_SESSION": true, "STOP_SESSION": true, "RESERVE_NOW": true, "CANCEL_RESERVATION": true, "UNLOCK_CONNECTOR": true}
+	reHexUID            = regexp.MustCompile(`^[0-9A-F]+$`)
+	reEMAID             = regexp.MustCompile(`^[A-Z]{2}[*-]?[A-Z0-9]{3}[*-]?C[A-Z0-9]{8}[*-]?[0-9A-Z]$`)
+	allCmds             = map[string]bool{"START_SESSION": true, "STOP_SESSION": true, "RESERVE_NOW": true, "CANCEL_RESERVATION": true, "UNLOCK_CONNECTOR": true}
+	validCommandResults = map[string]bool{
+		"ACCEPTED": true, "REJECTED": true, "FAILED": true, "TIMEOUT": true,
+		"CANCELED_RESERVATION": true, "UNKNOWN_RESERVATION": true,
+		"EVSE_OCCUPIED": true, "EVSE_INOPERATIVE": true, "NOT_SUPPORTED": true,
+	}
 	tokenReq = []string{"country_code", "party_id", "uid", "type", "contract_id", "issuer", "valid", "whitelist", "last_updated"}
 	driven   = []string{"register", "unregister", "authorize", "location-put", "tariff-put", "session-put", "session-patch", "cdr-post"}
 	allowed  = map[string]bool{"ALLOWED": true, "BLOCKED": true, "EXPIRED": true, "NO_CREDIT": true, "NOT_ALLOWED": true}
@@ -189,6 +194,10 @@ func NewHandler(store *contracts.Store, opts Options) (http.Handler, *Hub, error
 		var spec map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&spec)
 		resStr, _ := spec["result"].(string)
+		if resStr != "" && !validCommandResults[resStr] {
+			mockcore.WriteJSON(w, http.StatusUnprocessableEntity, nil, map[string]any{"error": fmt.Sprintf("invalid command result %q", resStr)})
+			return
+		}
 		out := h.DeliverResult(uid, resStr)
 		mockcore.WriteJSON(w, http.StatusOK, nil, out)
 	})
@@ -224,6 +233,14 @@ func NewHandler(store *contracts.Store, opts Options) (http.Handler, *Hub, error
 			mockcore.WriteJSON(w, http.StatusUnprocessableEntity, nil, map[string]any{"error": "unknown event_type"})
 			return
 		}
+		loggedSpec := map[string]any{"target": target, "event_type": evType}
+		rule := h.Mock.Rules.Take(map[string]bool{"pncp-webhook": true}, loggedSpec, nil)
+		idx := h.Mock.Record(r, "pncp-webhook", nil, loggedSpec, rule)
+		if ok, st, hdrs, early := mockcore.PreResponse(rule); ok {
+			rb := mockcore.WriteJSON(w, st, hdrs, early)
+			h.Mock.Finish(idx, st, rb)
+			return
+		}
 		corrupt, _ := spec["corrupt_signature"].(bool)
 		dataMap, _ := spec["data"].(map[string]any)
 		if dataMap == nil {
@@ -244,12 +261,19 @@ func NewHandler(store *contracts.Store, opts Options) (http.Handler, *Hub, error
 		req.Header.Set(SignatureHeader, sig)
 		resp, err := h.Client.Do(req)
 		if err != nil {
-			mockcore.WriteJSON(w, http.StatusBadGateway, nil, map[string]any{"error": err.Error()})
+			rb := mockcore.WriteJSON(w, http.StatusBadGateway, nil, map[string]any{"error": err.Error()})
+			h.Mock.Finish(idx, http.StatusBadGateway, rb)
 			return
 		}
 		rb, _ := io.ReadAll(io.LimitReader(resp.Body, 2000))
 		resp.Body.Close()
-		mockcore.WriteJSON(w, http.StatusOK, nil, map[string]any{"sent": env, "status": resp.StatusCode, "response_body": string(rb)})
+		out := mockcore.WriteJSON(w, http.StatusOK, nil, map[string]any{
+			"sent":             env,
+			"signature_header": SignatureHeader,
+			"status":           resp.StatusCode,
+			"response_body":    string(rb),
+		})
+		h.Mock.Finish(idx, http.StatusOK, out)
 	})
 
 	// Served OCPI endpoints
@@ -328,6 +352,21 @@ func SignPNCP(secret string, raw []byte) string {
 // VerifyPNCP checks a `payload-signature` header in constant time.
 func VerifyPNCP(secret string, raw []byte, header string) bool {
 	return hmac.Equal([]byte(SignPNCP(secret, raw)), []byte(header))
+}
+
+// VerifyPNCPRequest validates the `payload-signature` HMAC-SHA256 header on an incoming PNCP webhook.
+func VerifyPNCPRequest(secret string, raw []byte, headers http.Header) error {
+	if secret == "" {
+		return fmt.Errorf("pncp hmac secret is required")
+	}
+	sig := strings.TrimSpace(headers.Get(SignatureHeader))
+	if sig == "" {
+		return fmt.Errorf("missing %s header", SignatureHeader)
+	}
+	if !VerifyPNCP(secret, raw, sig) {
+		return fmt.Errorf("invalid %s HMAC-SHA256 signature", SignatureHeader)
+	}
+	return nil
 }
 
 func (h *Hub) wrap(
