@@ -1,0 +1,10 @@
+{
+  "workflow_id": "/plt/e2e-acceptance-harness/repo-ci-guardrails/mvp-1/po-readable-acceptance-suite/v01/run-acceptance-harness",
+  "feature_file": "features/plt/45_e2e_acceptance_test_harness.feature",
+  "locked_passing_scenarios": [
+    "ACC-01",
+    "ACC-02",
+    "ACC-03",
+    "ACC-04"
+  ]
+}
