@@ -1,0 +1,38 @@
+{
+  "schema_version": "p6-01-launch-load.v1",
+  "card_id": "PLT-52",
+  "backlog_code": "P6-01",
+  "use_case_id": "UC-PLT-15",
+  "feature_set_id": "PLT-FS-06",
+  "feature_id": "PLT-F85",
+  "workflow_id": "/plt/baseline-load-sizing/evpnc-platform-infra/mvp-1/launch-volume-load-test/v01/run-launch-load-test",
+  "business_model_reference": "02-tech-stack.md section 6 pilot 10x peak (60 sessions/s launch burst)",
+  "target_sessions_per_sec": 60.0,
+  "p99_slo_ms": 150.0,
+  "max_error_rate_pct": 0.1,
+  "concurrency": 8,
+  "total_sessions": 240,
+  "bottlenecks": [
+    {
+      "id": "BN-01",
+      "component": "hub-gateway",
+      "summary": "Hubject AUP 429 burst contention between background EVSE delta pulls and interactive remote starts",
+      "status": "fixed",
+      "resolution_ref": "PLT-44 / hub-gateway token-bucket priority separation"
+    },
+    {
+      "id": "BN-02",
+      "component": "ocpi-emsp",
+      "summary": "HikariCP default pool size 10 saturates under 10x launch burst with virtual threads",
+      "status": "fixed",
+      "resolution_ref": "PLT-5 / X-10 exp-02 HikariCP maximumPoolSize=16 (P99 19.1ms -> 15.4ms)"
+    },
+    {
+      "id": "BN-03",
+      "component": "kafka-kraft",
+      "summary": "Cross-DC MirrorMaker 2 replication lag under national 50,000-socket expansion volume",
+      "status": "carded",
+      "resolution_ref": "INFM-07 (Wave 3 MirrorMaker 2 Strimzi module)"
+    }
+  ]
+}
