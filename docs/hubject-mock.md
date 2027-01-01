@@ -7,12 +7,12 @@ checkout. When the pins move, the tests say what broke.
 
 ```bash
 make contracts                       # fetch the pinned contracts into .contracts/
-make test                            # 60 tests (Hubject), more for GIREVE
-uv run python -m ev_pnc_simulator.hubject --port 8080 [--enforce-aup] [--no-auth]
+make test                            # runs T-HUBJECT-03, T-HUBJECT-33, GIREVE, CPO, and ISO 15118 suites
+make serve-hubject                   # Go 1.27 Hubject mock on 127.0.0.1:8080 (ADR-0021)
 ```
 
-Status: **assumption** that the mock is Python and Starlette. The cards fix no language for the simulator;
-reverse it with an ADR if the squad prefers Kotlin (the mock holds no business logic, only the contract).
+Implemented in Go 1.27 (`internal/hubject`, `ADR-0021` zero-Python standard). The mock holds no business logic,
+only contract-driven OICP 2.3 EMP and OPCP 1.0 handlers plus deterministic fault injection.
 
 ## What it covers
 
