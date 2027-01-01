@@ -198,4 +198,72 @@ func TestPLT45EVCCSECCFailClosedPKIAndValidation(t *testing.T) {
 			t.Fatal("expected empty EMAID to fail closed")
 		}
 	})
+
+	t.Run("OCPI receiver error fails closed and default request fields succeed", func(t *testing.T) {
+		goodEVCC, err := pki.IssueEVCCContract("TR-TST-C00000049-5", now.Add(-time.Hour), now.Add(24*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		errRx := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+		}))
+		defer errRx.Close()
+
+		failReq := validReq
+		failReq.OCPIBaseURL = errRx.URL
+		failReq.OCPIClient = errRx.Client()
+		if _, err := RunEVCCSECCSession(pki, goodEVCC, failReq); err == nil {
+			t.Fatal("expected OCPI 500 response to fail closed")
+		}
+
+		// Default SessionID, ISO15118Version, Duration, and Now=zero on local run.
+		minPKI, err := NewTestPKI(time.Time{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		liveEVCC, err := minPKI.IssueEVCCContract("TR-TST-C00000050-6", time.Now().UTC().Add(-time.Hour), time.Now().UTC().Add(24*time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := RunEVCCSECCSession(minPKI, liveEVCC, SimulationRequest{
+			EvseUID:     "TR*ZES*E45001",
+			LocationID:  "LOC-IST-045",
+			CountryCode: "TR",
+			PartyID:     "ZES",
+			EnergyKwh:   5.0,
+			PricePerKwh: 8.0,
+		})
+		if err != nil || res.ISO15118Version != "ISO_15118_2" || res.SessionID == "" {
+			t.Fatalf("expected default-field simulation to succeed, got res=%+v err=%v", res, err)
+		}
+	})
+
+	t.Run("handshake fallback branches covered", func(t *testing.T) {
+		pool := DefaultPool("GIREVE_CCP")
+		pools := map[string]*CertificatePool{"GIREVE_CCP": pool}
+
+		noPnc := DefaultSeccConfig("TR*ZES*E45001")
+		noPnc.PncEnabled = false
+		if r := RunPncHandshake(noPnc, sampleCert(now, "S1", "GIREVE_CCP", false), pools, time.Time{}, "guest_start"); r.FailureClass != "evse_software" || r.FallbackOptions[0] != "guest_start" {
+			t.Fatalf("expected PnC-disabled guest_start fallback, got %+v", r)
+		}
+
+		v20Cert := sampleCert(now, "S2", "GIREVE_CCP", false)
+		v20Cert.ISO15118Version = "ISO_15118_20"
+		if r := RunPncHandshake(DefaultSeccConfig("TR*ZES*E45001"), v20Cert, pools, now, ""); r.FailureClass != "evse_software" {
+			t.Fatalf("expected version mismatch evse_software, got %+v", r)
+		}
+
+		untrusted := sampleCert(now, "S3", "GIREVE_CCP", false)
+		untrusted.ChainTrusted = false
+		if r := RunPncHandshake(DefaultSeccConfig("TR*ZES*E45001"), untrusted, pools, now, "app_start"); r.FailureClass != "certificate_expired_or_revoked" {
+			t.Fatalf("expected untrusted chain failure, got %+v", r)
+		}
+
+		rejectedSecc := DefaultSeccConfig("TR*ZES*E45001")
+		rejectedSecc.RejectedEMAIDs = map[string]bool{"TR-TST-C00001-9": true}
+		if r := RunPncHandshake(rejectedSecc, sampleCert(now, "S4", "GIREVE_CCP", false), pools, now, "app_start"); r.FailureClass != "authorization_rejected" {
+			t.Fatalf("expected authorization_rejected, got %+v", r)
+		}
+	})
 }
