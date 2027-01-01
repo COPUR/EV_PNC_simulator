@@ -7,11 +7,12 @@ comes from the specs (ADR-0001, "hub rules as data"). `contracts.lock` names the
 
 ```bash
 make contracts                       # fetch the pinned contracts into .contracts/
-make test                            # all mock tests
-uv run python -m ev_pnc_simulator.gireve --port 8081 --public-url http://localhost:8081 [--no-auto-callbacks]
+make test                            # runs T-GIREVE-03, PNCP HMAC, Hubject, CPO, and ISO 15118 suites
+make serve-gireve                    # Go 1.27 GIREVE mock on 127.0.0.1:8081 (ADR-0021)
 ```
 
-Status: **assumption** that the mock is Python and Starlette, as for the Hubject mock.
+Implemented in Go 1.27 (`internal/gireve`, `ADR-0021` zero-Python standard). The mock enforces OCPI 2.2.1
+IOP rules from the pinned profile and signs PNCP webhooks with Base64 HMAC-SHA256 (`payload-signature`).
 
 ## What it covers
 
