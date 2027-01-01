@@ -70,6 +70,30 @@ var aupNames = map[string]string{
 
 var signatureHeaders = []string{"X-Hubject-Signature", "X-Operator-Signature", "payload-signature"}
 var reStatusRow = regexp.MustCompile(`\|\s*(\d{3})\s*\|\s*([^|]+?)\s*\|`)
+var rePathParam = regexp.MustCompile(`\{([^}]+)\}`)
+
+// ExtractPathParams extracts OpenAPI path parameters from a Go 1.22+ ServeMux request.
+func ExtractPathParams(template string, r *http.Request) map[string]string {
+	matches := rePathParam.FindAllStringSubmatch(template, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(matches))
+	for _, m := range matches {
+		orig := m[1]
+		norm := strings.ReplaceAll(orig, "-", "_")
+		if val := r.PathValue(norm); val != "" {
+			out[orig] = val
+			if norm != orig {
+				out[norm] = val
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
 
 // OicpOp represents one operation extracted from the pinned EMP OICP contract.
 type OicpOp struct {
@@ -532,8 +556,9 @@ func (st *State) oicpHandler(op OicpOp) http.HandlerFunc {
 		} else {
 			body = map[string]any{}
 		}
-		rule := st.Mock.Rules.Take(map[string]bool{op.Key: true, op.OperationID: true}, body, nil)
-		idx := st.Mock.Record(r, op.Key, nil, body, rule)
+		pathParams := ExtractPathParams(op.Path, r)
+		rule := st.Mock.Rules.Take(map[string]bool{op.Key: true, op.OperationID: true}, body, pathParams)
+		idx := st.Mock.Record(r, op.Key, pathParams, body, rule)
 		if ok, code, hdrs, early := mockcore.PreResponse(rule); ok {
 			resp := mockcore.WriteJSON(w, code, hdrs, early)
 			st.Mock.Finish(idx, code, resp)
@@ -541,6 +566,11 @@ func (st *State) oicpHandler(op OicpOp) http.HandlerFunc {
 		}
 		if rule != nil && rule.Do["status_code"] != nil {
 			sc := strOr(rule.Do["status_code"], "022")
+			if _, known := st.Codes[sc]; !known {
+				resp := mockcore.WriteJSON(w, http.StatusUnprocessableEntity, nil, map[string]any{"error": fmt.Sprintf("unknown OICP status_code %q", sc)})
+				st.Mock.Finish(idx, http.StatusUnprocessableEntity, resp)
+				return
+			}
 			desc := strOr(rule.Do["description"], "")
 			info := strOr(rule.Do["additional_info"], "")
 			resp := mockcore.WriteJSON(w, http.StatusOK, nil, st.oicpFailure(op, sc, desc, info))
@@ -817,8 +847,9 @@ func (st *State) opcpHandler(op OpcpOp) http.HandlerFunc {
 				body = string(raw)
 			}
 		}
-		rule := st.Mock.Rules.Take(map[string]bool{op.OperationID: true, op.Service + ":" + op.OperationID: true}, body, nil)
-		idx := st.Mock.Record(r, op.OperationID, nil, body, rule)
+		pathParams := ExtractPathParams(op.Path, r)
+		rule := st.Mock.Rules.Take(map[string]bool{op.OperationID: true, op.Service + ":" + op.OperationID: true}, body, pathParams)
+		idx := st.Mock.Record(r, op.OperationID, pathParams, body, rule)
 		if rule != nil && rule.Do["http_status"] != nil && rule.Do["body"] == nil && op.Service != "est" {
 			rule.Do["body"] = map[string]any{"errorMessages": []string{fmt.Sprintf("injected %v", rule.Do["http_status"])}, "traceId": newUUID()}
 		}
