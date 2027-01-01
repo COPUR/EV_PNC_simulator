@@ -18,24 +18,34 @@ import (
 
 const Version = "2.2.1"
 
+// PendingCDR holds a deferred CDR waiting for late-CDR release.
+type PendingCDR struct {
+	CDR       map[string]any
+	ReleaseAt time.Time
+}
+
 // Simulator holds OCPI 2.2.1 CPO state.
 type Simulator struct {
-	mu             sync.Mutex
-	Mock           *mockcore.Mock
-	CountryCode    string
-	PartyID        string
-	BaseURL        string
-	BootstrapToken string
-	CpoToken       string
-	Registered     bool
-	EmspToken      string
-	EmspURL        string
-	Locations      []map[string]any
-	Tariffs        []map[string]any
-	Tokens         map[string]map[string]any
-	Sessions       map[string]map[string]any
-	CDRs           []map[string]any
-	seq            int
+	mu               sync.Mutex
+	Mock             *mockcore.Mock
+	CountryCode      string
+	PartyID          string
+	BaseURL          string
+	BootstrapToken   string
+	CpoToken         string
+	Registered       bool
+	EmspToken        string
+	EmspURL          string
+	Locations        []map[string]any
+	Tariffs          []map[string]any
+	Tokens           map[string]map[string]any
+	Sessions         map[string]map[string]any
+	CDRs             []map[string]any
+	LateCDRDelay     time.Duration
+	PendingCDRs      []PendingCDR
+	idempotentStarts map[string]string
+	emittedCDRs      map[string]bool
+	seq              int
 }
 
 // New constructs a Simulator with default corridor locations and tariffs.
@@ -69,6 +79,51 @@ func (s *Simulator) Reset() {
 	s.Tokens = map[string]map[string]any{}
 	s.Sessions = map[string]map[string]any{}
 	s.CDRs = nil
+	s.LateCDRDelay = 0
+	s.PendingCDRs = nil
+	s.idempotentStarts = map[string]string{}
+	s.emittedCDRs = map[string]bool{}
+}
+
+// SetLateCDRDelay configures an optional delay before stopped sessions emit CDRs.
+func (s *Simulator) SetLateCDRDelay(d time.Duration) {
+	if d < 0 {
+		d = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.LateCDRDelay = d
+}
+
+// FlushPendingCDRs moves due (or all when force is true) pending CDRs into CDRs idempotently.
+func (s *Simulator) FlushPendingCDRs(now time.Time, force bool) []map[string]any {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.PendingCDRs) == 0 {
+		return nil
+	}
+	var remaining []PendingCDR
+	var emitted []map[string]any
+	for _, p := range s.PendingCDRs {
+		if force || !now.Before(p.ReleaseAt) {
+			cid, _ := p.CDR["id"].(string)
+			if cid != "" && s.emittedCDRs[cid] {
+				continue
+			}
+			if cid != "" {
+				s.emittedCDRs[cid] = true
+			}
+			s.CDRs = append(s.CDRs, p.CDR)
+			emitted = append(emitted, p.CDR)
+		} else {
+			remaining = append(remaining, p)
+		}
+	}
+	s.PendingCDRs = remaining
+	return emitted
 }
 
 // AuthOK checks the OCPI `Token <tok>` header against active CPO or bootstrap credentials.
@@ -141,6 +196,13 @@ func (s *Simulator) StartSession(locID, evseUID string, token map[string]any, au
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if authRef != "" {
+		if prevSID, ok := s.idempotentStarts[authRef]; ok {
+			if existing, exists := s.Sessions[prevSID]; exists {
+				return "ACCEPTED", existing
+			}
+		}
+	}
 	loc, evse := s.findEvseLocked(locID, evseUID)
 	if loc == nil || evse == nil {
 		return "REJECTED", nil
@@ -184,11 +246,23 @@ func (s *Simulator) StartSession(locID, evseUID string, token map[string]any, au
 		"last_updated":            ts,
 	}
 	s.Sessions[sid] = sess
+	if authRef != "" {
+		s.idempotentStarts[authRef] = sid
+	}
 	return "ACCEPTED", sess
 }
 
-// StopSession closes an ACTIVE session, releases the EVSE, and emits a CDR.
+// StopSession closes an ACTIVE session, releases the EVSE, and emits (or defers) a CDR.
 func (s *Simulator) StopSession(sessionID string, kwh float64, durationMin int, unitPriceTL float64, now time.Time) (string, map[string]any) {
+	s.mu.Lock()
+	delay := s.LateCDRDelay
+	s.mu.Unlock()
+	res, cdr, _ := s.StopSessionWithDelay(sessionID, kwh, durationMin, unitPriceTL, now, delay)
+	return res, cdr
+}
+
+// StopSessionWithDelay closes an ACTIVE session and either emits the CDR immediately or defers it by delay.
+func (s *Simulator) StopSessionWithDelay(sessionID string, kwh float64, durationMin int, unitPriceTL float64, now time.Time, delay time.Duration) (string, map[string]any, bool) {
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -201,7 +275,7 @@ func (s *Simulator) StopSession(sessionID string, kwh float64, durationMin int, 
 	defer s.mu.Unlock()
 	sess, ok := s.Sessions[sessionID]
 	if !ok || sess["status"] != "ACTIVE" {
-		return "UNKNOWN_SESSION", nil
+		return "UNKNOWN_SESSION", nil, false
 	}
 	roundedKwh := math.Round(kwh*1000) / 1000
 	sess["status"] = "COMPLETED"
@@ -216,10 +290,11 @@ func (s *Simulator) StopSession(sessionID string, kwh float64, durationMin int, 
 	}
 
 	energyCost := math.Round(kwh*unitPriceTL*100) / 100
+	cdrID := "CDR-" + sessionID
 	cdr := map[string]any{
 		"country_code":            sess["country_code"],
 		"party_id":                sess["party_id"],
-		"id":                      "CDR-" + sessionID,
+		"id":                      cdrID,
 		"start_date_time":         sess["start_date_time"],
 		"end_date_time":           ts,
 		"session_id":              sessionID,
@@ -246,8 +321,18 @@ func (s *Simulator) StopSession(sessionID string, kwh float64, durationMin int, 
 		"total_time":   math.Round(float64(durationMin)/60.0*10000) / 10000,
 		"last_updated": ts,
 	}
-	s.CDRs = append(s.CDRs, cdr)
-	return "ACCEPTED", cdr
+	if delay > 0 {
+		s.PendingCDRs = append(s.PendingCDRs, PendingCDR{
+			CDR:       cdr,
+			ReleaseAt: now.UTC().Add(delay),
+		})
+		return "ACCEPTED", cdr, true
+	}
+	if !s.emittedCDRs[cdrID] {
+		s.emittedCDRs[cdrID] = true
+		s.CDRs = append(s.CDRs, cdr)
+	}
+	return "ACCEPTED", cdr, false
 }
 
 // NewHandler wires OCPI 2.2.1 CPO endpoints plus /_mock admin API into an http.Handler.
@@ -273,9 +358,36 @@ func NewHandler(baseURL string) (http.Handler, *Simulator, *mockcore.Mock) {
 			"locations":    len(sim.Locations),
 			"sessions":     len(sim.Sessions),
 			"cdrs":         len(sim.CDRs),
+			"pending_cdrs": len(sim.PendingCDRs),
 		}
 	}
 	mockcore.MountAdmin(mux, mock, knownOps, describe, sim.Reset)
+	mux.HandleFunc("GET /_mock/scenarios", func(w http.ResponseWriter, _ *http.Request) {
+		mockcore.WriteJSON(w, http.StatusOK, nil, map[string]any{
+			"workflow_id": WorkflowIDPattern,
+			"scenarios":   AvailableScenarios(),
+		})
+	})
+	mux.HandleFunc("POST /_mock/scenarios/{name}", func(w http.ResponseWriter, r *http.Request) {
+		name := r.PathValue("name")
+		isoHandler, isoSim, _ := NewHandler(sim.BaseURL)
+		res, err := RunScenario(isoHandler, isoSim, name)
+		if err != nil {
+			mockcore.WriteJSON(w, http.StatusBadRequest, nil, map[string]any{"error": err.Error(), "scenario": name})
+			return
+		}
+		mockcore.WriteJSON(w, http.StatusOK, nil, res)
+	})
+	mux.HandleFunc("POST /_mock/cdrs/flush", func(w http.ResponseWriter, _ *http.Request) {
+		emitted := sim.FlushPendingCDRs(time.Now().UTC(), true)
+		sim.mu.Lock()
+		total := len(sim.CDRs)
+		sim.mu.Unlock()
+		mockcore.WriteJSON(w, http.StatusOK, nil, map[string]any{
+			"emitted":    len(emitted),
+			"total_cdrs": total,
+		})
+	})
 
 	wrap := func(op string, protected bool, fn func(http.ResponseWriter, *http.Request, any, *inject.Rule) (int, map[string]string, any)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -403,6 +515,7 @@ func NewHandler(baseURL string) (http.Handler, *Simulator, *mockcore.Mock) {
 		return pull(rows, r)
 	}))
 	mux.HandleFunc("GET "+v+"/cdrs", wrap("cdrs-get", true, func(_ http.ResponseWriter, r *http.Request, _ any, _ *inject.Rule) (int, map[string]string, any) {
+		sim.FlushPendingCDRs(time.Now().UTC(), false)
 		sim.mu.Lock()
 		rows := append([]map[string]any(nil), sim.CDRs...)
 		sim.mu.Unlock()
@@ -450,12 +563,26 @@ func NewHandler(baseURL string) (http.Handler, *Simulator, *mockcore.Mock) {
 				kwh = fv
 			}
 			dur := intVal(bm["duration_minutes"], 25)
-			res, cdr := sim.StopSession(sid, kwh, dur, 8.5, time.Time{})
+			sim.mu.Lock()
+			delay := sim.LateCDRDelay
+			sim.mu.Unlock()
+			if ms := intVal(bm["cdr_delay_ms"], 0); ms > 0 {
+				delay = time.Duration(ms) * time.Millisecond
+			}
+			if rule != nil {
+				if ms := intVal(rule.Do["late_cdr_delay_ms"], 0); ms > 0 {
+					delay = time.Duration(ms) * time.Millisecond
+				}
+			}
+			res, cdr, deferred := sim.StopSessionWithDelay(sid, kwh, dur, 8.5, time.Time{}, delay)
 			var cid any
-			if cdr != nil {
+			cdrStatus := "EMITTED"
+			if deferred {
+				cdrStatus = "PENDING"
+			} else if cdr != nil {
 				cid = cdr["id"]
 			}
-			return http.StatusOK, nil, ocpi.Envelope(map[string]any{"result": res, "timeout": 30, "cdr_id": cid}, ocpi.OK, "")
+			return http.StatusOK, nil, ocpi.Envelope(map[string]any{"result": res, "timeout": 30, "cdr_id": cid, "cdr_status": cdrStatus}, ocpi.OK, "")
 		default:
 			return http.StatusOK, nil, ocpi.Envelope(nil, ocpi.InvalidParameters, "unsupported command "+cmd)
 		}

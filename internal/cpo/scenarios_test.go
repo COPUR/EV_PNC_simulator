@@ -230,4 +230,20 @@ func TestLateCDRHTTPAndAdminEndpointsAndIdempotentStart(t *testing.T) {
 	if badRec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for unknown scenario, got %d", badRec.Code)
 	}
+
+	// Health endpoint includes pending_cdrs and ocpi_version
+	healthRec := doJSON(t, h, http.MethodGet, "/_mock/health", "", nil)
+	if healthRec.Code != http.StatusOK {
+		t.Fatalf("GET /_mock/health code=%d", healthRec.Code)
+	}
+	hMap := decodeMap(t, healthRec)
+	if hMap["ocpi_version"] != Version {
+		t.Fatalf("expected ocpi_version=%s, got %v", Version, hMap)
+	}
+
+	// Negative late CDR delay clamps to 0
+	sim.SetLateCDRDelay(-5 * time.Second)
+	if sim.LateCDRDelay != 0 {
+		t.Fatalf("expected clamped 0 delay, got %v", sim.LateCDRDelay)
+	}
 }

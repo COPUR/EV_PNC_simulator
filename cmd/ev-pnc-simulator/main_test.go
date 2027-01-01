@@ -45,11 +45,50 @@ func TestParseConfigDefaultsEnvAndFailClosed(t *testing.T) {
 		{"--port", "70000"},
 		{"--cpo", "--scenario", "invalid_name"},
 		{"--cpo", "--late-cdr-delay-ms", "-5"},
+		{"--hubject", "--scenario", "happy_path"},
+		{"--unknown-flag"},
 	}
 	for _, args := range badCases {
 		if _, err := ParseConfig(args, func(string) string { return "" }); err == nil {
 			t.Fatalf("expected error for args %v", args)
 		}
+	}
+
+	// Invalid env vars fail closed
+	badEnvs := []map[string]string{
+		{"SIMULATOR_PORT": "not-a-number"},
+		{"SIMULATOR_LATE_CDR_DELAY_MS": "abc"},
+		{"SIMULATOR_MODE": "bogus"},
+	}
+	for _, e := range badEnvs {
+		if _, err := ParseConfig(nil, func(k string) string { return e[k] }); err == nil {
+			t.Fatalf("expected error for env %v", e)
+		}
+	}
+}
+
+func TestBuildHandlerModesAndSingleScenario(t *testing.T) {
+	// Single scenario with explicit late-cdr-delay-ms via runCLI
+	var stdout, stderr bytes.Buffer
+	if code := runCLI(context.Background(), []string{"--cpo", "--scenario", "late_cdr", "--late-cdr-delay-ms", "10"}, func(string) string { return "" }, &stdout, &stderr); code != 0 {
+		t.Fatalf("runCLI late_cdr code=%d stderr=%s", code, stderr.String())
+	}
+	if code := runCLI(context.Background(), []string{"--port", "0"}, func(string) string { return "" }, &stdout, &stderr); code != 2 {
+		t.Fatalf("expected exit 2 on invalid config, got %d", code)
+	}
+
+	// buildHandler for cpo, hubject, gireve, and unsupported mode
+	if h, err := buildHandler(Config{Mode: "cpo", BaseURL: "http://127.0.0.1:8082", LateCDRDelayMS: 5}); err != nil || h == nil {
+		t.Fatalf("buildHandler cpo: h=%v err=%v", h, err)
+	}
+	if h, err := buildHandler(Config{Mode: "hubject"}); err != nil || h == nil {
+		t.Fatalf("buildHandler hubject: h=%v err=%v", h, err)
+	}
+	if h, err := buildHandler(Config{Mode: "gireve", BaseURL: "http://127.0.0.1:8081"}); err != nil || h == nil {
+		t.Fatalf("buildHandler gireve: h=%v err=%v", h, err)
+	}
+	if _, err := buildHandler(Config{Mode: "invalid"}); err == nil {
+		t.Fatalf("expected error for invalid mode")
 	}
 }
 
