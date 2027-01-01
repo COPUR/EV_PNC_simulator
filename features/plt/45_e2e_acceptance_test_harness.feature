@@ -33,5 +33,5 @@ Feature: PO-Readable End-to-End Acceptance Test Harness
   @ACC-04 @resilience @fallback
   Scenario: Revoked Plug&Charge certificate falls back cleanly on the Istanbul-Ankara corridor
     Given a default corridor EV with a valid GIREVE Plug&Charge certificate
-    When the Istanbul-Ankara corridor trip replay executes with fault "pnc_cert_revoked" on EVSE "TR*ZES*E30001"
+    When the Istanbul-Ankara corridor trip replay executes with fault "pnc_cert_revoked" on EVSE "TR*ESR*E30003"
     Then the corridor trip completes with at least 1 Plug&Charge fallbacks
