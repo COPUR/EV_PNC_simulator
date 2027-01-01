@@ -1,5 +1,5 @@
 .contracts/
-ev-pnc-simulator
+/ev-pnc-simulator
 
 # >>> COMPILE & RUNTIME ARTIFACTS GUARDRAILS >>>
 *.class
